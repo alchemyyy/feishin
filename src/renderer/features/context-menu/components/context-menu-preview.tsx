@@ -3,16 +3,12 @@ import { useTranslation } from 'react-i18next';
 import styles from './context-menu-preview.module.css';
 
 import { useItemImageUrl } from '/@/renderer/components/item-image/item-image';
-import {
-    getArtistImageDisplay,
-    StackedCovers,
-} from '/@/renderer/features/artists/components/stacked-covers';
-import { useArtistAlbumStack } from '/@/renderer/hooks/use-artist-album-stack';
-import { useGeneralSettings, useImagePlaceholderPriority } from '/@/renderer/store';
+import { ArtistImage } from '/@/renderer/features/artists/components/stacked-covers';
+import { useImagePlaceholderPriority, useSettingsStore } from '/@/renderer/store';
 import { Icon } from '/@/shared/components/icon/icon';
 import { Text } from '/@/shared/components/text/text';
 import { useImageHashUrl } from '/@/shared/hooks/use-image-hash-url';
-import { LibraryItem } from '/@/shared/types/domain-types';
+import { AlbumArtist, LibraryItem } from '/@/shared/types/domain-types';
 
 interface ContextMenuPreviewProps {
     items: unknown[];
@@ -46,7 +42,7 @@ const getItemImage = (item: unknown): null | string => {
 
 export const ContextMenuPreview = ({ items, itemType }: ContextMenuPreviewProps) => {
     const { t } = useTranslation();
-    const settings = useGeneralSettings();
+    const stackEnabled = useSettingsStore((state) => state.general.artistCoverStackEnabled);
     const itemCount = items.length;
     const firstItem = items[0];
     const itemName = firstItem ? getItemName(firstItem) : 'Item';
@@ -59,13 +55,7 @@ export const ContextMenuPreview = ({ items, itemType }: ContextMenuPreviewProps)
         serverId: (firstItem as { _serverId?: string })?._serverId,
         type: 'table',
     });
-    const item = firstItem as
-        | undefined
-        | {
-              blurHash?: null | string;
-              dominantColor?: null | string;
-              thumbHash?: null | string;
-          };
+    const item = firstItem as AlbumArtist | undefined;
     const imagePlaceholderPriority = useImagePlaceholderPriority();
     const hashUrl = useImageHashUrl(
         item?.thumbHash,
@@ -74,27 +64,7 @@ export const ContextMenuPreview = ({ items, itemType }: ContextMenuPreviewProps)
         imagePlaceholderPriority,
     );
 
-    // Determine if this is an artist type that might need album stack
-    const isArtistType = itemType === LibraryItem.ALBUM_ARTIST || itemType === LibraryItem.ARTIST;
-    const artistId =
-        isArtistType && firstItem && typeof firstItem === 'object' && 'id' in firstItem
-            ? (firstItem as { id: string }).id
-            : undefined;
-
-    // Fetch album stack data lazily for artists
-    const albumStackData = useArtistAlbumStack(artistId, {
-        enabled: isArtistType && settings.artistCoverStackEnabled && !isMultiple,
-        maxAlbums: settings.artistCoverStackSize,
-        preferArtistCover: settings.artistCoverStackPreferArtistCover,
-        sortBy: settings.artistCoverStackSortBy,
-        sortOrder: settings.artistCoverStackSortOrder,
-    });
-
-    const artistImageDisplay = getArtistImageDisplay(
-        itemType || LibraryItem.SONG,
-        settings,
-        albumStackData,
-    );
+    const isArtist = itemType === LibraryItem.ALBUM_ARTIST || itemType === LibraryItem.ARTIST;
 
     if (itemCount === 0) {
         return null;
@@ -105,21 +75,9 @@ export const ContextMenuPreview = ({ items, itemType }: ContextMenuPreviewProps)
             <div className={styles.divider} />
             <div className={styles.preview}>
                 <div className={styles.content}>
-                    {!isMultiple &&
-                    artistImageDisplay.showStackedCovers &&
-                    artistImageDisplay.albumIds ? (
+                    {!isMultiple && stackEnabled && isArtist && item?.id ? (
                         <div className={styles.imageContainer}>
-                            <StackedCovers
-                                albumIds={artistImageDisplay.albumIds}
-                                className={styles.image}
-                                fitment={artistImageDisplay.fitment}
-                                maxStackSize={artistImageDisplay.maxStackSize}
-                                overfitSize={artistImageDisplay.overfitSize}
-                                spunRotation={artistImageDisplay.spunRotation}
-                                staggerHeight={artistImageDisplay.staggerHeight}
-                                staggerWidth={artistImageDisplay.staggerWidth}
-                                style={artistImageDisplay.stackStyle}
-                            />
+                            <ArtistImage artist={item} className={styles.image} type="table" />
                             <div className={styles.imageOverlay} />
                         </div>
                     ) : itemImage || hashUrl ? (

@@ -1,271 +1,172 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { queryOptions, useQueries, useQueryClient, UseQueryOptions } from '@tanstack/react-query';
+import { useMemo } from 'react';
 
 import { api } from '/@/renderer/api';
-import { JellyfinController } from '/@/renderer/api/jellyfin/jellyfin-controller';
-import { NavidromeController } from '/@/renderer/api/navidrome/navidrome-controller';
+import { getNavidromeCoverTimestamp } from '/@/renderer/api/navidrome/navidrome-controller';
 import { queryKeys } from '/@/renderer/api/query-keys';
-import { SubsonicController } from '/@/renderer/api/subsonic/subsonic-controller';
-import { queryClient } from '/@/renderer/lib/react-query';
-import { useCurrentServerId, useCurrentServerWithCredential } from '/@/renderer/store';
+import { fetchStackAlbums, MAX_CANDIDATES } from '/@/renderer/features/artists/api/stack-albums';
+import { runStackRequest } from '/@/renderer/features/artists/api/stack-requests';
 import {
     ArtistCoverStackSort,
     type ArtistCoverStackSortType,
 } from '/@/renderer/store/settings.store';
+import { hasFeature, sortAlbumList } from '/@/shared/api/utils';
 import {
+    Album,
+    AlbumArtist,
+    AlbumArtistDetailResponse,
     AlbumListSort,
-    CoverArtValidator,
-    LibraryItem,
+    ServerListItemWithCredential,
     ServerType,
     SortOrder,
 } from '/@/shared/types/domain-types';
+import { ServerFeature } from '/@/shared/types/features-types';
 
-// Context for sharing the cover art validator function across artist cards
-interface CoverArtValidatorContextValue {
-    hasImage: CoverArtValidator | null;
-    isLoading: boolean;
-}
-
-const CoverArtValidatorContext = createContext<CoverArtValidatorContextValue>({
-    hasImage: null,
-    isLoading: true,
-});
-
-export { CoverArtValidatorContext };
-
-interface ArtistAlbumStackResult {
-    albumIds: null | string[];
-    hasRealArtistCover: boolean;
-    isLoading: boolean;
-}
-
-// Module-level cache for cover art validation results (hasImage HEAD checks).
-// Mirrors the loadedImageCacheKeys pattern in image.tsx.
-// Key: "serverId:itemId:itemType" → boolean (has real cover art)
-const validationCache = new Map<string, boolean>();
-
-// Module-level cache for computed stack results.
-// Key: "serverId:artistId:sortBy:sortOrder" → resolved stack data
-const stackResultCache = new Map<
-    string,
-    { albumIds: null | string[]; hasRealArtistCover: boolean }
->();
-
-/**
- * Hook to fetch album stack for an artist, filtering out placeholder covers.
- * Requires CoverArtValidatorContext to be provided by a parent component.
- * Works with all server types (Navidrome, Subsonic, Jellyfin).
- */
-// Map our sort enum to AlbumListSort
-const mapSortByToAlbumListSort = (sortBy: ArtistCoverStackSortType): AlbumListSort => {
-    switch (sortBy) {
-        case ArtistCoverStackSort.DATE_ADDED:
-            return AlbumListSort.RECENTLY_ADDED;
-        case ArtistCoverStackSort.PLAY_COUNT:
-            return AlbumListSort.PLAY_COUNT;
-        case ArtistCoverStackSort.RELEASE:
-            return AlbumListSort.YEAR;
-        case ArtistCoverStackSort.SIZE:
-            return AlbumListSort.SONG_COUNT;
-        default:
-            return AlbumListSort.YEAR;
-    }
+const STACK_CACHE_MS = 5 * 60 * 1000;
+const STACK_QUERY_OPTIONS = {
+    gcTime: STACK_CACHE_MS,
+    retry: false,
+    staleTime: STACK_CACHE_MS,
+    throwOnError: false,
 };
 
-// Wrap a validator function with the module-level validationCache
-const createCachedValidator = (
-    serverId: string,
-    hasImage: CoverArtValidator,
-): CoverArtValidator => {
-    return async (id: string, itemType: LibraryItem): Promise<boolean> => {
-        const cacheKey = `${serverId}:${id}:${itemType}`;
-        const cached = validationCache.get(cacheKey);
-        if (cached !== undefined) return cached;
-
-        const result = await hasImage(id, itemType);
-        validationCache.set(cacheKey, result);
-        return result;
-    };
+const STACK_SORTS: Record<ArtistCoverStackSortType, AlbumListSort> = {
+    [ArtistCoverStackSort.DATE_ADDED]: AlbumListSort.RECENTLY_ADDED,
+    [ArtistCoverStackSort.PLAY_COUNT]: AlbumListSort.PLAY_COUNT,
+    [ArtistCoverStackSort.RELEASE]: AlbumListSort.RELEASE_DATE,
+    [ArtistCoverStackSort.SIZE]: AlbumListSort.SONG_COUNT,
 };
 
-export function useArtistAlbumStack(
-    artistId: string | undefined,
-    options: {
-        enabled: boolean;
-        maxAlbums: number;
-        preferArtistCover: boolean;
-        sortBy: ArtistCoverStackSortType;
-        sortOrder: SortOrder;
-    },
-): ArtistAlbumStackResult {
-    const serverId = useCurrentServerId();
-    const { hasImage, isLoading: isValidatorLoading } = useContext(CoverArtValidatorContext);
-    const [result, setResult] = useState<ArtistAlbumStackResult>({
-        albumIds: null,
-        hasRealArtistCover: false,
-        isLoading: true,
+export type StackArtist = Partial<Omit<AlbumArtist, '_itemType'>> & Pick<AlbumArtist, 'id'>;
+
+interface StackOptions {
+    albums?: Album[];
+    artist: StackArtist;
+    failedAlbums: string[];
+    maxAlbums: number;
+    preferArtistCover: boolean;
+    server: ServerListItemWithCredential;
+    sortBy: ArtistCoverStackSortType;
+    sortOrder: SortOrder;
+}
+
+const timestampQuery = (server: ServerListItemWithCredential, imageId: null | string) =>
+    queryOptions({
+        ...STACK_QUERY_OPTIONS,
+        queryFn: ({ signal }) =>
+            runStackRequest(signal, () => getNavidromeCoverTimestamp(server, imageId, signal)),
+        queryKey: queryKeys.albums.coverTimestamp(server.id, imageId),
     });
 
-    const fetchingRef = useRef<null | string>(null);
+const stackQuery = (options: StackOptions, sortBy: AlbumListSort) => {
+    const { artist, maxAlbums, server, sortOrder } = options;
+    const artistId = artist.id;
+    const isSubsonic = server.type === ServerType.SUBSONIC;
 
-    const fetchAlbumStack = useCallback(async () => {
-        if (!artistId || !serverId || !options.enabled || isValidatorLoading || !hasImage) {
-            return;
+    // Subsonic returns the entire discography with the artist. Share it across sorts and detail views.
+    return queryOptions<Album[] | AlbumArtistDetailResponse>({
+        ...STACK_QUERY_OPTIONS,
+        queryFn: ({ signal }) =>
+            isSubsonic
+                ? runStackRequest(signal, () =>
+                      api.controller.getAlbumArtistDetail({
+                          apiClientProps: { serverId: server.id, signal },
+                          query: { id: artistId },
+                      }),
+                  )
+                : fetchStackAlbums({ artistId, maxAlbums, server, signal, sortBy, sortOrder }),
+        queryKey: isSubsonic
+            ? queryKeys.albumArtists.detail(server.id, { id: artistId })
+            : queryKeys.albums.artistStack(server.id, {
+                  artistIds: [artistId],
+                  limit: maxAlbums,
+                  musicFolderId: server.musicFolderId,
+                  sortBy,
+                  sortOrder,
+                  startIndex: 0,
+              }),
+    });
+};
+
+/** Undefined while loading, empty for the artist image, otherwise front cover first. */
+export function useArtistAlbumStack(options: StackOptions): Album[] | undefined {
+    const { albums, artist, failedAlbums, maxAlbums, preferArtistCover, server, sortOrder } =
+        options;
+    const sortBy = STACK_SORTS[options.sortBy];
+    const client = useQueryClient();
+    const prefer =
+        preferArtistCover &&
+        artist.hasCoverArt !== false &&
+        Boolean(artist.imageId || artist.imageUrl);
+    const empty = server.type === ServerType.SUBSONIC && artist.albumCount === 0 && !albums;
+    const legacy =
+        server.type === ServerType.NAVIDROME &&
+        !hasFeature(server, ServerFeature.ARTWORK_METADATA) &&
+        !(prefer && (artist.hasCoverArt || artist.imageUrl));
+    const baseline = legacy ? [timestampQuery(server, null)] : [];
+    const [placeholder] = useQueries({ queries: baseline });
+    const artistCheck =
+        prefer && placeholder?.data && artist.imageId
+            ? [timestampQuery(server, artist.imageId)]
+            : [];
+    const [portrait] = useQueries({ queries: artistCheck });
+    const showArtist = prefer && (!placeholder?.data || portrait?.data !== placeholder.data);
+    const lookups = !albums && !empty && !showArtist ? [stackQuery(options, sortBy)] : [];
+    const [lookup] = useQueries({ queries: lookups });
+    const data = lookup?.data;
+    const candidates = useMemo(() => {
+        if (showArtist || empty) {
+            return [];
         }
-
-        const fetchKey = `${serverId}:${artistId}`;
-
-        // Prevent duplicate concurrent fetches for the same artist
-        if (fetchingRef.current === fetchKey) {
-            return;
+        if (Array.isArray(data)) {
+            return data;
         }
-
-        // Check stack result cache — return immediately if we have a cached result
-        const stackCacheKey = `${serverId}:${artistId}:${options.sortBy}:${options.sortOrder}`;
-        const cachedStack = stackResultCache.get(stackCacheKey);
-        if (cachedStack) {
-            setResult({ ...cachedStack, isLoading: false });
-            return;
+        const discography = albums ?? data?.albums;
+        if (!discography) {
+            return [];
         }
-
-        fetchingRef.current = fetchKey;
-
-        setResult((prev) => ({ ...prev, isLoading: true }));
-
-        const cachedHasImage = createCachedValidator(serverId, hasImage);
-
-        try {
-            // Fetch albums for this artist via react-query for deduplication and caching
-            const albumQuery = {
-                artistIds: [artistId],
-                limit: 10, // Fetch a few extra in case some have placeholders
-                sortBy: mapSortByToAlbumListSort(options.sortBy),
-                sortOrder: options.sortOrder,
-                startIndex: 0,
-            };
-
-            const albumsRes = await queryClient.fetchQuery({
-                queryFn: () =>
-                    api.controller.getAlbumList({
-                        apiClientProps: { serverId },
-                        query: albumQuery,
-                    }),
-                queryKey: queryKeys.albums.list(serverId, albumQuery, artistId),
-                staleTime: 1000 * 60 * 5, // 5 minutes — album lists rarely change
-            });
-
-            const albums = albumsRes?.items || [];
-            if (albums.length === 0) {
-                const stackResult = { albumIds: [], hasRealArtistCover: false };
-                stackResultCache.set(stackCacheKey, stackResult);
-                setResult({ ...stackResult, isLoading: false });
-                return;
-            }
-
-            // Check if artist has a real cover (if preferArtistCover is enabled)
-            let hasRealArtistCover = false;
-            if (options.preferArtistCover) {
-                hasRealArtistCover = await cachedHasImage(artistId, LibraryItem.ALBUM_ARTIST);
-            }
-
-            // If artist has real cover, use that instead of album stack
-            if (hasRealArtistCover) {
-                const stackResult = { albumIds: [], hasRealArtistCover: true };
-                stackResultCache.set(stackCacheKey, stackResult);
-                setResult({ ...stackResult, isLoading: false });
-                return;
-            }
-
-            // Check album covers in parallel using the cached validator function
-            const albumCoverChecks = await Promise.all(
-                albums.map(async (album) => {
-                    const isRealCover = await cachedHasImage(album.id, LibraryItem.ALBUM);
-                    return { albumId: album.id, isRealCover };
-                }),
-            );
-
-            // Collect albums with real covers up to maxAlbums
-            const validAlbumIds: string[] = [];
-            for (const check of albumCoverChecks) {
-                if (validAlbumIds.length >= options.maxAlbums) break;
-                if (check.isRealCover) {
-                    validAlbumIds.push(check.albumId);
-                }
-            }
-
-            const stackResult = { albumIds: validAlbumIds, hasRealArtistCover: false };
-            stackResultCache.set(stackCacheKey, stackResult);
-            setResult({ ...stackResult, isLoading: false });
-        } catch {
-            setResult({ albumIds: null, hasRealArtistCover: false, isLoading: false });
-        } finally {
-            fetchingRef.current = null;
+        if (albums && sortBy === AlbumListSort.RELEASE_DATE && sortOrder === SortOrder.DESC) {
+            return albums;
         }
-    }, [
-        artistId,
-        serverId,
-        options.enabled,
-        options.maxAlbums,
-        options.preferArtistCover,
-        options.sortBy,
-        options.sortOrder,
-        isValidatorLoading,
-        hasImage,
-    ]);
+        return sortAlbumList(discography, sortBy, sortOrder);
+    }, [albums, data, empty, showArtist, sortBy, sortOrder]);
 
-    useEffect(() => {
-        fetchAlbumStack();
-    }, [fetchAlbumStack]);
-
-    return result;
-}
-
-/**
- * Hook to create a cover art validator function.
- * Call this once at the page level and pass the result to CoverArtValidatorContext.Provider.
- * The returned hasImage function captures server-specific state in its closure.
- * Works with all server types (Navidrome, Subsonic, Jellyfin).
- */
-export function useCoverArtValidator(): CoverArtValidatorContextValue {
-    const serverId = useCurrentServerId();
-    const server = useCurrentServerWithCredential();
-    const [hasImage, setHasImage] = useState<CoverArtValidator | null>(null);
-    const [isLoading, setIsLoading] = useState(true);
-    const fetchedRef = useRef(false);
-
-    useEffect(() => {
-        if (fetchedRef.current || !server) return;
-
-        const initValidator = async () => {
-            fetchedRef.current = true;
-
-            // Get the appropriate controller based on server type
-            let controller;
-            switch (server.type) {
-                case ServerType.JELLYFIN:
-                    controller = JellyfinController;
-                    break;
-                case ServerType.NAVIDROME:
-                    controller = NavidromeController;
-                    break;
-                default:
-                    controller = SubsonicController;
+    // Observe only enough legacy probes to fill the stack. A cached miss frees the next slot.
+    const checks: UseQueryOptions<null | string>[] = [];
+    const covers: Album[] = [];
+    const limit = placeholder?.data
+        ? Math.min(candidates.length, MAX_CANDIDATES)
+        : candidates.length;
+    let attempts = 0;
+    for (let index = 0; index < limit && attempts < MAX_CANDIDATES; index++) {
+        const album = candidates[index];
+        if (album.hasCoverArt === false || (!album.imageId && !album.imageUrl)) {
+            continue;
+        }
+        attempts++;
+        if (failedAlbums.includes(album.id)) {
+            continue;
+        }
+        if (placeholder?.data && album.imageId && album.hasCoverArt === undefined) {
+            const probe = timestampQuery(server, album.imageId);
+            checks.push(probe);
+            if (client.getQueryData(probe.queryKey) === placeholder.data) {
+                continue;
             }
-
-            try {
-                const result = await controller.getCoverArtValidator!({
-                    apiClientProps: { server, serverId },
-                });
-                setHasImage(() => result.hasImage);
-            } catch {
-                // On error, provide a fallback that always returns true
-                setHasImage(() => async () => true);
-            }
-
-            setIsLoading(false);
-        };
-
-        initValidator();
-    }, [server, serverId]);
-
-    return { hasImage, isLoading };
+        }
+        covers.push(album);
+        if (covers.length === maxAlbums) {
+            break;
+        }
+    }
+    const validation = useQueries({ queries: checks });
+    if (
+        placeholder?.isPending ||
+        portrait?.isPending ||
+        lookup?.isPending ||
+        validation.some((check) => check.isPending)
+    ) {
+        return undefined;
+    }
+    return covers;
 }

@@ -5,16 +5,12 @@ import { RowComponentProps } from 'react-window-v2';
 import styles from './multi-select-rows.module.css';
 
 import { ItemImage } from '/@/renderer/components/item-image/item-image';
-import {
-    getArtistImageDisplay,
-    StackedCovers,
-} from '/@/renderer/features/artists/components/stacked-covers';
-import { useArtistAlbumStack } from '/@/renderer/hooks/use-artist-album-stack';
-import { useGeneralSettings } from '/@/renderer/store';
+import { ArtistImage } from '/@/renderer/features/artists/components/stacked-covers';
+import { useSettingsStore } from '/@/renderer/store';
 import { Group } from '/@/shared/components/group/group';
 import { VirtualMultiSelectOption } from '/@/shared/components/multi-select/virtual-multi-select';
 import { Text } from '/@/shared/components/text/text';
-import { LibraryItem } from '/@/shared/types/domain-types';
+import { AlbumArtist, LibraryItem } from '/@/shared/types/domain-types';
 
 export function ArtistMultiSelectRow({
     disabled = false,
@@ -31,16 +27,13 @@ export function ArtistMultiSelectRow({
     onToggle: (value: string) => void;
     options: VirtualMultiSelectOption<{
         albumCount: null | number;
-        blurHash?: null | string;
-        dominantColor?: null | string;
-        imageUrl: string | undefined;
+        artist?: Partial<AlbumArtist> & { id: string };
         songCount: null | number;
-        thumbHash?: null | string;
     }>[];
     value: string[];
 }>) {
     const { t } = useTranslation();
-    const settings = useGeneralSettings();
+    const stackEnabled = useSettingsStore((state) => state.general.artistCoverStackEnabled);
 
     const handleClick = useCallback(() => {
         onToggle(options[index].value);
@@ -51,19 +44,7 @@ export function ArtistMultiSelectRow({
         displayCountType === 'song' ? options[index].songCount : options[index].albumCount;
     const countEntity = displayCountType === 'song' ? 'song' : 'album';
 
-    // Artist ID is the value field
-    const artistId = options[index].value;
-
-    // Fetch album stack data lazily for artists
-    const albumStackData = useArtistAlbumStack(artistId, {
-        enabled: settings.artistCoverStackEnabled,
-        maxAlbums: settings.artistCoverStackSize,
-        preferArtistCover: settings.artistCoverStackPreferArtistCover,
-        sortBy: settings.artistCoverStackSortBy,
-        sortOrder: settings.artistCoverStackSortOrder,
-    });
-
-    const artistImageDisplay = getArtistImageDisplay(LibraryItem.ARTIST, settings, albumStackData);
+    const artist = options[index].artist;
 
     return (
         <Group
@@ -73,29 +54,20 @@ export function ArtistMultiSelectRow({
             style={{ ...style }}
             {...(isFocused && !disabled && { 'data-focused': true })}
         >
-            {artistImageDisplay.showStackedCovers && artistImageDisplay.albumIds ? (
-                <div className={styles.rowImage}>
-                    <StackedCovers
-                        albumIds={artistImageDisplay.albumIds}
-                        fitment={artistImageDisplay.fitment}
-                        maxStackSize={artistImageDisplay.maxStackSize}
-                        overfitSize={artistImageDisplay.overfitSize}
-                        spunRotation={artistImageDisplay.spunRotation}
-                        staggerHeight={artistImageDisplay.staggerHeight}
-                        staggerWidth={artistImageDisplay.staggerWidth}
-                        style={artistImageDisplay.stackStyle}
-                    />
-                </div>
+            {stackEnabled && artist?.id ? (
+                <ArtistImage artist={artist} className={styles.rowImage} type="table" />
             ) : (
                 <ItemImage
-                    blurHash={options[index].blurHash}
+                    blurHash={artist?.blurHash}
                     containerClassName={styles.rowImage}
-                    dominantColor={options[index].dominantColor}
+                    dominantColor={artist?.dominantColor}
                     enableDebounce={true}
                     enableViewport={false}
+                    id={artist?.imageId}
                     itemType={LibraryItem.ARTIST}
-                    src={options[index].imageUrl}
-                    thumbHash={options[index].thumbHash}
+                    serverId={artist?._serverId}
+                    src={artist?.imageUrl}
+                    thumbHash={artist?.thumbHash}
                     type="table"
                 />
             )}

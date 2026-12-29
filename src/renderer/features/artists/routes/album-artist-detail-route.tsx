@@ -1,4 +1,8 @@
-import { useSuspenseQueries } from '@tanstack/react-query';
+import {
+    useSuspenseQueries,
+    useSuspenseQuery,
+    UseSuspenseQueryResult,
+} from '@tanstack/react-query';
 import { Suspense, useRef } from 'react';
 import { useParams } from 'react-router';
 
@@ -18,34 +22,50 @@ import { LibraryContainer } from '/@/renderer/features/shared/components/library
 import { LibraryHeaderBar } from '/@/renderer/features/shared/components/library-header-bar';
 import { PageErrorBoundary } from '/@/renderer/features/shared/components/page-error-boundary';
 import { useFastAverageColor } from '/@/renderer/hooks';
-import {
-    CoverArtValidatorContext,
-    useCoverArtValidator,
-} from '/@/renderer/hooks/use-artist-album-stack';
-import { useArtistBackground, useCurrentServer, useCurrentServerId } from '/@/renderer/store';
+import { useArtistBackground, useCurrentServer } from '/@/renderer/store';
+import { sortAlbumList } from '/@/shared/api/utils';
 import { Spinner } from '/@/shared/components/spinner/spinner';
-import { AlbumListSort, LibraryItem, SortOrder } from '/@/shared/types/domain-types';
+import {
+    AlbumArtistDetailResponse,
+    AlbumListResponse,
+    AlbumListSort,
+    LibraryItem,
+    ServerType,
+    SortOrder,
+} from '/@/shared/types/domain-types';
 
-const AlbumArtistDetailRouteContent = () => {
-    const scrollAreaRef = useRef<HTMLDivElement>(null);
-    const headerRef = useRef<HTMLDivElement>(null);
-    const server = useCurrentServer();
-    const serverId = useCurrentServerId();
-    const { artistBackground, artistBackgroundBlur } = useArtistBackground();
-    const coverArtValidator = useCoverArtValidator();
+interface ArtistRouteProps {
+    routeId: string;
+    serverId: string;
+}
 
-    useNativeScrollPersist({ enabled: true, scrollRef: scrollAreaRef });
-
-    const { albumArtistId, artistId } = useParams() as {
-        albumArtistId?: string;
-        artistId?: string;
+const selectArtistAlbums = (artist: AlbumArtistDetailResponse): AlbumListResponse => {
+    const albums = artist?.albums ?? [];
+    return {
+        items: sortAlbumList(albums, AlbumListSort.RELEASE_DATE, SortOrder.DESC),
+        startIndex: 0,
+        totalRecordCount: albums.length,
     };
+};
 
-    const routeId = (artistId || albumArtistId) as string;
+const SubsonicArtistDetail = ({ routeId, serverId }: ArtistRouteProps) => {
+    const detail = artistsQueries.albumArtistDetail({ query: { id: routeId }, serverId });
+    const detailQuery = useSuspenseQuery(detail);
+    const albumsQuery = useSuspenseQuery({ ...detail, select: selectArtistAlbums });
 
+    return (
+        <AlbumArtistDetailRouteContent
+            albumsQuery={albumsQuery}
+            detailQuery={detailQuery}
+            routeId={routeId}
+        />
+    );
+};
+
+const ArtistDetail = ({ routeId, serverId }: ArtistRouteProps) => {
     const [detailQuery, albumsQuery] = useSuspenseQueries({
         queries: [
-            artistsQueries.albumArtistDetail({ query: { id: routeId }, serverId: server?.id }),
+            artistsQueries.albumArtistDetail({ query: { id: routeId }, serverId }),
             albumQueries.list({
                 query: {
                     artistIds: [routeId],
@@ -58,6 +78,30 @@ const AlbumArtistDetailRouteContent = () => {
             }),
         ],
     });
+
+    return (
+        <AlbumArtistDetailRouteContent
+            albumsQuery={albumsQuery}
+            detailQuery={detailQuery}
+            routeId={routeId}
+        />
+    );
+};
+
+const AlbumArtistDetailRouteContent = ({
+    albumsQuery,
+    detailQuery,
+    routeId,
+}: {
+    albumsQuery: UseSuspenseQueryResult<AlbumListResponse, Error>;
+    detailQuery: UseSuspenseQueryResult<AlbumArtistDetailResponse, Error>;
+    routeId: string;
+}) => {
+    const scrollAreaRef = useRef<HTMLDivElement>(null);
+    const headerRef = useRef<HTMLDivElement>(null);
+    const { artistBackground, artistBackgroundBlur } = useArtistBackground();
+
+    useNativeScrollPersist({ enabled: true, scrollRef: scrollAreaRef });
 
     const imageUrl = useItemImageUrl({
         id: detailQuery.data?.imageId || undefined,
@@ -73,70 +117,58 @@ const AlbumArtistDetailRouteContent = () => {
         type: 'itemCard',
     });
 
-    const selectedImageUrl = imageUrl || detailQuery.data?.imageUrl;
-
-    const { background: backgroundColor } = useFastAverageColor({
-        id: artistId,
-        src: selectedImageUrl,
-        srcLoaded: true,
+    const dominantColor = detailQuery.data?.dominantColor;
+    const { background } = useFastAverageColor({
+        id: routeId,
+        src: imageUrl,
+        srcLoaded: !dominantColor,
     });
-
-    const background = backgroundColor;
-
-    const showBlurredImage = artistBackground;
-
-    // if (isColorLoading) {
-    //     return <Spinner container />;
-    // }
+    const backgroundColor = dominantColor || background;
 
     return (
-        <CoverArtValidatorContext.Provider value={coverArtValidator}>
-            <AnimatedPage key={`album-artist-detail-${routeId}`}>
-                <NativeScrollArea
-                    pageHeaderProps={{
-                        backgroundColor: backgroundColor || undefined,
-                        children: (
-                            <LibraryHeaderBar>
-                                <LibraryHeaderBar.PlayButton
-                                    ids={[routeId]}
-                                    itemType={LibraryItem.ALBUM_ARTIST}
-                                    variant="default"
-                                />
-                                <LibraryHeaderBar.Title>
-                                    {detailQuery.data?.name}
-                                </LibraryHeaderBar.Title>
-                            </LibraryHeaderBar>
-                        ),
-                        offset: 200,
-                        target: headerRef,
-                    }}
-                    ref={scrollAreaRef}
-                >
-                    {showBlurredImage ? (
-                        <LibraryBackgroundImage
-                            blur={artistBackgroundBlur}
-                            headerRef={headerRef}
-                            imageUrl={libraryBackgroundImageUrl || ''}
-                        />
-                    ) : (
-                        <LibraryBackgroundOverlay
-                            backgroundColor={background}
-                            headerRef={headerRef}
-                        />
-                    )}
-                    <LibraryContainer>
-                        <AlbumArtistDetailHeader
-                            albumsQuery={albumsQuery}
-                            ref={headerRef as React.Ref<HTMLDivElement>}
-                        />
-                        <AlbumArtistDetailContent
-                            albumsQuery={albumsQuery}
-                            detailQuery={detailQuery}
-                        />
-                    </LibraryContainer>
-                </NativeScrollArea>
-            </AnimatedPage>
-        </CoverArtValidatorContext.Provider>
+        <AnimatedPage key={`album-artist-detail-${routeId}`}>
+            <NativeScrollArea
+                pageHeaderProps={{
+                    backgroundColor: backgroundColor || undefined,
+                    children: (
+                        <LibraryHeaderBar>
+                            <LibraryHeaderBar.PlayButton
+                                ids={[routeId]}
+                                itemType={LibraryItem.ALBUM_ARTIST}
+                                variant="default"
+                            />
+                            <LibraryHeaderBar.Title>
+                                {detailQuery.data?.name}
+                            </LibraryHeaderBar.Title>
+                        </LibraryHeaderBar>
+                    ),
+                    offset: 200,
+                    target: headerRef,
+                }}
+                ref={scrollAreaRef}
+            >
+                {artistBackground ? (
+                    <LibraryBackgroundImage
+                        blur={artistBackgroundBlur}
+                        headerRef={headerRef}
+                        imageUrl={libraryBackgroundImageUrl || ''}
+                    />
+                ) : (
+                    <LibraryBackgroundOverlay
+                        backgroundColor={backgroundColor}
+                        headerRef={headerRef}
+                    />
+                )}
+                <LibraryContainer>
+                    <AlbumArtistDetailHeader
+                        albumsQuery={albumsQuery}
+                        detailQuery={detailQuery}
+                        ref={headerRef as React.Ref<HTMLDivElement>}
+                    />
+                    <AlbumArtistDetailContent albumsQuery={albumsQuery} detailQuery={detailQuery} />
+                </LibraryContainer>
+            </NativeScrollArea>
+        </AnimatedPage>
     );
 };
 
@@ -146,10 +178,12 @@ const AlbumArtistDetailRoute = () => {
         artistId?: string;
     };
     const routeId = (artistId || albumArtistId) as string;
+    const server = useCurrentServer();
+    const Detail = server.type === ServerType.SUBSONIC ? SubsonicArtistDetail : ArtistDetail;
 
     return (
         <Suspense fallback={<Spinner container />} key={`album-artist-detail-suspense-${routeId}`}>
-            <AlbumArtistDetailRouteContent />
+            <Detail routeId={routeId} serverId={server.id} />
         </Suspense>
     );
 };

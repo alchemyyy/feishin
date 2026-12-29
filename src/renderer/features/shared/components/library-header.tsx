@@ -9,10 +9,7 @@ import { Link } from 'react-router';
 import styles from './library-header.module.css';
 
 import { getItemImageUrl, ItemImage } from '/@/renderer/components/item-image/item-image';
-import {
-    getArtistImageDisplay,
-    StackedCovers,
-} from '/@/renderer/features/artists/components/stacked-covers';
+import { ArtistImage } from '/@/renderer/features/artists/components/stacked-covers';
 import { useIsPlayerFetching } from '/@/renderer/features/player/context/player-context';
 import {
     PlayLastTextButton,
@@ -24,7 +21,6 @@ import { usePlayButtonClick } from '/@/renderer/features/shared/hooks/use-play-b
 import { useIsMutatingCreateFavorite } from '/@/renderer/features/shared/mutations/create-favorite-mutation';
 import { useIsMutatingDeleteFavorite } from '/@/renderer/features/shared/mutations/delete-favorite-mutation';
 import { useIsMutatingRating } from '/@/renderer/features/shared/mutations/set-rating-mutation';
-import { useArtistAlbumStack } from '/@/renderer/hooks/use-artist-album-stack';
 import { useGeneralSettings } from '/@/renderer/store';
 import { ActionIcon } from '/@/shared/components/action-icon/action-icon';
 import { Button } from '/@/shared/components/button/button';
@@ -36,10 +32,12 @@ import { BaseImage } from '/@/shared/components/image/image';
 import { Rating } from '/@/shared/components/rating/rating';
 import { Spinner } from '/@/shared/components/spinner/spinner';
 import { Text } from '/@/shared/components/text/text';
-import { ExplicitStatus, LibraryItem } from '/@/shared/types/domain-types';
+import { Album, AlbumArtist, ExplicitStatus, LibraryItem } from '/@/shared/types/domain-types';
 import { Play } from '/@/shared/types/types';
 
 interface LibraryHeaderProps {
+    albums?: Album[];
+    artist?: AlbumArtist | null;
     children?: ReactNode;
     compact?: boolean;
     containerClassName?: string;
@@ -66,6 +64,8 @@ interface LibraryHeaderProps {
 export const LibraryHeader = forwardRef(
     (
         {
+            albums,
+            artist,
             children,
             compact,
             containerClassName,
@@ -79,28 +79,7 @@ export const LibraryHeader = forwardRef(
         ref: Ref<HTMLDivElement>,
     ) => {
         const { t } = useTranslation();
-        const settings = useGeneralSettings();
-        const { blurExplicitImages } = settings;
-
-        // Determine if this is an artist type that might need album stack
-        const isArtistType =
-            item.type === LibraryItem.ALBUM_ARTIST || item.type === LibraryItem.ARTIST;
-        const artistId = isArtistType && item.id ? item.id : undefined;
-
-        // Fetch album stack data lazily for artists
-        const albumStackData = useArtistAlbumStack(artistId, {
-            enabled: isArtistType && settings.artistCoverStackEnabled,
-            maxAlbums: settings.artistCoverStackSize,
-            preferArtistCover: settings.artistCoverStackPreferArtistCover,
-            sortBy: settings.artistCoverStackSortBy,
-            sortOrder: settings.artistCoverStackSortOrder,
-        });
-
-        const artistImageDisplay = getArtistImageDisplay(
-            item.type || LibraryItem.ALBUM,
-            settings,
-            albumStackData,
-        );
+        const { artistCoverStackEnabled, blurExplicitImages } = useGeneralSettings();
 
         const itemTypeString = (): string => {
             switch (item.type) {
@@ -183,19 +162,13 @@ export const LibraryHeader = forwardRef(
 
         const imageSectionContent = (
             <>
-                {artistImageDisplay.showStackedCovers && artistImageDisplay.albumIds ? (
-                    <div className={styles.image} style={{ isolation: 'isolate' }}>
-                        <StackedCovers
-                            albumIds={artistImageDisplay.albumIds}
-                            fitment={artistImageDisplay.fitment}
-                            maxStackSize={artistImageDisplay.maxStackSize}
-                            overfitSize={artistImageDisplay.overfitSize}
-                            spunRotation={artistImageDisplay.spunRotation}
-                            staggerHeight={artistImageDisplay.staggerHeight}
-                            staggerWidth={artistImageDisplay.staggerWidth}
-                            style={artistImageDisplay.stackStyle}
-                        />
-                    </div>
+                {artistCoverStackEnabled && artist?.id ? (
+                    <ArtistImage
+                        albums={albums}
+                        artist={artist}
+                        className={styles.image}
+                        type="header"
+                    />
                 ) : (
                     <ItemImage
                         blurHash={item.blurHash}

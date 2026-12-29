@@ -58,16 +58,20 @@ const getSubsonicImageRequest = ({
         return null;
     }
 
-    // Check for default placeholder image ID
-    if (id.match('2a96cbd8b46e442fc41c2b86b821562f')) {
+    if (!ssNormalize.coverArtId(id)) {
         return null;
     }
 
+    const [artworkId, updatedAt] =
+        server.type === ServerType.NAVIDROME || query.itemType === LibraryItem.PLAYLIST
+            ? id.split('&_=', 2)
+            : [id];
     return {
         cacheKey: ['subsonic', server.id, baseUrl || '', id, imageSize || ''].join(':'),
         url:
             `${url}/rest/getCoverArt.view` +
-            `?id=${id}` +
+            `?id=${encodeURIComponent(artworkId)}` +
+            (updatedAt !== undefined ? `&_=${encodeURIComponent(updatedAt)}` : '') +
             `&${server.credential}` +
             '&v=1.13.0' +
             '&c=Feishin' +
@@ -522,7 +526,7 @@ export const SubsonicController: InternalControllerEndpoint = {
             similarArtists:
                 artistInfo?.similarArtist?.map((artist) => ({
                     id: String(artist.id),
-                    imageId: artist.coverArt ?? String(artist.id),
+                    imageId: ssNormalize.coverArtId(artist.coverArt),
                     imageUrl: null,
                     name: artist.name,
                     userFavorite: Boolean(artist.starred) || false,
@@ -972,11 +976,6 @@ export const SubsonicController: InternalControllerEndpoint = {
         return res.body.similarSongs2.song.map((song) =>
             ssNormalize.song(song, apiClientProps.server),
         );
-    },
-    // not implemented (yet)
-    getCoverArtValidator: async () => {
-        const hasImage = async (): Promise<boolean> => true;
-        return { hasImage };
     },
     getDownloadUrl: (args) => {
         const { apiClientProps, query } = args;

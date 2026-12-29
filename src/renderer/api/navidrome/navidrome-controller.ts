@@ -42,6 +42,7 @@ import {
 import { ServerFeature } from '/@/shared/types/features-types';
 
 const VERSION_INFO: VersionInfo = [
+    ['0.64.0', { [ServerFeature.ARTWORK_METADATA]: [1] }],
     // Why 2? Subsonic controller will return 1 for its own implementation
     // Use 2 to denote that Navidrome's own API has a different endpoint
     [
@@ -59,6 +60,34 @@ const VERSION_INFO: VersionInfo = [
     ['0.49.3', { [ServerFeature.SHARING_ALBUM_SONG]: [1] }],
     ['0.48.0', { [ServerFeature.PLAYLISTS_SMART]: [1] }],
 ];
+
+export const getNavidromeCoverTimestamp = async (
+    server: ServerListItemWithCredential,
+    imageId: null | string,
+    signal: AbortSignal,
+): Promise<null | string> => {
+    const url = getServerUrl(server);
+    if (!url || !server.credential) {
+        throw new Error('Server and credentials are required');
+    }
+
+    // Legacy uploaded images carry a cache buster separate from the artwork ID.
+    const params = new URLSearchParams(server.credential);
+    params.set('v', '1.13.0');
+    params.set('c', 'Feishin');
+    if (imageId !== null) {
+        const [id, updatedAt] = imageId.split('&_=', 2);
+        params.set('id', id);
+        if (updatedAt !== undefined) params.set('_', updatedAt);
+    }
+
+    const res = await fetch(`${url}/rest/getCoverArt.view?${params}`, { method: 'HEAD', signal });
+    if (!res.ok) {
+        throw new Error(`Failed to get cover art timestamp: ${res.status}`);
+    }
+
+    return res.headers.get('last-modified');
+};
 
 const NAVIDROME_ROLES: Array<string | { label: string; value: string }> = [
     { label: 'all artists', value: '' },
@@ -354,17 +383,8 @@ export const NavidromeController: InternalControllerEndpoint = {
         }
 
         return {
-            items: res.body.data.map((albumArtist) =>
-                // Navidrome native API will return only external URL small/medium/large
-                // image URL. Set large image to undefined to force `albumArtist` to use
-                // /rest/getCoverArt.view?id=ar-...
-                ndNormalize.albumArtist(
-                    {
-                        ...albumArtist,
-                        largeImageUrl: undefined,
-                    },
-                    apiClientProps.server,
-                ),
+            items: res.body.data.map((artist) =>
+                ndNormalize.albumArtist(artist, apiClientProps.server),
             ),
             startIndex: query.startIndex,
             totalRecordCount: Number(res.body.headers.get('x-total-count') || 0),
@@ -519,17 +539,8 @@ export const NavidromeController: InternalControllerEndpoint = {
         }
 
         return {
-            items: res.body.data.map((albumArtist) =>
-                // Navidrome native API will return only external URL small/medium/large
-                // image URL. Set large image to undefined to force `albumArtist` to use
-                // /rest/getCoverArt.view?id=ar-...
-                ndNormalize.albumArtist(
-                    {
-                        ...albumArtist,
-                        largeImageUrl: undefined,
-                    },
-                    apiClientProps.server,
-                ),
+            items: res.body.data.map((artist) =>
+                ndNormalize.albumArtist(artist, apiClientProps.server),
             ),
             startIndex: query.startIndex,
             totalRecordCount: Number(res.body.headers.get('x-total-count') || 0),
@@ -565,68 +576,6 @@ export const NavidromeController: InternalControllerEndpoint = {
         return res.body.similarSongs2.song.map((song) =>
             ssNormalize.song(song, apiClientProps.server),
         );
-    },
-    // Navidrome sets Last-Modified to server start time for placeholder images
-    // We fetch the placeholder once, cache the timestamp, and compare against album covers
-    getCoverArtValidator: async (args) => {
-        const { apiClientProps } = args;
-        const server = apiClientProps.server;
-
-        let serverStartTime: null | string = null;
-
-        if (server?.credential) {
-            const url = getServerUrl(server);
-            if (url) {
-                // Request cover art with no ID to get placeholder image
-                const placeholderUrl =
-                    `${url}/rest/getCoverArt.view` +
-                    `?${server.credential}` +
-                    '&v=1.13.0' +
-                    '&c=Feishin';
-
-                try {
-                    const res = await fetch(placeholderUrl, { method: 'HEAD' });
-                    if (res.ok) {
-                        serverStartTime = res.headers.get('last-modified');
-                    }
-                } catch {
-                    // Ignore errors, fall back to assuming all covers are real
-                }
-            }
-        }
-
-        const hasImage = async (id: string): Promise<boolean> => {
-            if (!server?.credential || !serverStartTime) {
-                return true;
-            }
-
-            const url = getServerUrl(server);
-            if (!url) {
-                return true;
-            }
-
-            const coverUrl =
-                `${url}/rest/getCoverArt.view` +
-                `?id=${id}` +
-                `&${server.credential}` +
-                '&v=1.13.0' +
-                '&c=Feishin';
-
-            try {
-                const res = await fetch(coverUrl, { method: 'HEAD' });
-                if (res.ok) {
-                    const lastModified = res.headers.get('last-modified');
-                    // Matching timestamp means placeholder
-                    return lastModified !== serverStartTime;
-                }
-            } catch {
-                // Ignore errors
-            }
-
-            return false;
-        };
-
-        return { hasImage };
     },
     getDownloadUrl: SubsonicController.getDownloadUrl,
     getFavoriteSongs: async (args) => {
