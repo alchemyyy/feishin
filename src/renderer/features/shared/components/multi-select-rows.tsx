@@ -31,8 +31,11 @@ export function ArtistMultiSelectRow({
     onToggle: (value: string) => void;
     options: VirtualMultiSelectOption<{
         albumCount: null | number;
+        blurHash?: null | string;
+        dominantColor?: null | string;
         imageUrl: string | undefined;
         songCount: null | number;
+        thumbHash?: null | string;
     }>[];
     value: string[];
 }>) {
@@ -71,24 +74,28 @@ export function ArtistMultiSelectRow({
             {...(isFocused && !disabled && { 'data-focused': true })}
         >
             {artistImageDisplay.showStackedCovers && artistImageDisplay.albumIds ? (
-                <StackedCovers
-                    albumIds={artistImageDisplay.albumIds}
-                    className={styles.rowImage}
-                    fitment={artistImageDisplay.fitment}
-                    maxStackSize={artistImageDisplay.maxStackSize}
-                    overfitSize={artistImageDisplay.overfitSize}
-                    spunRotation={artistImageDisplay.spunRotation}
-                    staggerHeight={artistImageDisplay.staggerHeight}
-                    staggerWidth={artistImageDisplay.staggerWidth}
-                    style={artistImageDisplay.stackStyle}
-                />
+                <div className={styles.rowImage}>
+                    <StackedCovers
+                        albumIds={artistImageDisplay.albumIds}
+                        fitment={artistImageDisplay.fitment}
+                        maxStackSize={artistImageDisplay.maxStackSize}
+                        overfitSize={artistImageDisplay.overfitSize}
+                        spunRotation={artistImageDisplay.spunRotation}
+                        staggerHeight={artistImageDisplay.staggerHeight}
+                        staggerWidth={artistImageDisplay.staggerWidth}
+                        style={artistImageDisplay.stackStyle}
+                    />
+                </div>
             ) : (
                 <ItemImage
+                    blurHash={options[index].blurHash}
                     containerClassName={styles.rowImage}
+                    dominantColor={options[index].dominantColor}
                     enableDebounce={true}
                     enableViewport={false}
                     itemType={LibraryItem.ARTIST}
                     src={options[index].imageUrl}
+                    thumbHash={options[index].thumbHash}
                     type="table"
                 />
             )}

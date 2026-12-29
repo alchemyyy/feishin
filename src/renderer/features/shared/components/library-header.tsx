@@ -2,7 +2,7 @@ import type { KeyboardEvent } from 'react';
 
 import { closeAllModals, openModal } from '@mantine/modals';
 import clsx from 'clsx';
-import { forwardRef, ReactNode, Ref, useCallback, useState } from 'react';
+import { forwardRef, ReactNode, Ref, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
 
@@ -46,12 +46,15 @@ interface LibraryHeaderProps {
     imageOverlay?: ReactNode;
     imageUrl?: null | string;
     item: {
+        blurHash?: null | string;
         children?: ReactNode;
+        dominantColor?: null | string;
         explicitStatus?: ExplicitStatus | null;
         id?: null | string;
         imageId?: null | string;
         imageUrl?: null | string;
         route: string;
+        thumbHash?: null | string;
         type?: LibraryItem;
     };
     loading?: boolean;
@@ -78,11 +81,6 @@ export const LibraryHeader = forwardRef(
         const { t } = useTranslation();
         const settings = useGeneralSettings();
         const { blurExplicitImages } = settings;
-        const [isImageError, setIsImageError] = useState<boolean | null>(false);
-
-        const onImageError = () => {
-            setIsImageError(true);
-        };
 
         // Determine if this is an artist type that might need album stack
         const isArtistType =
@@ -183,6 +181,51 @@ export const LibraryHeader = forwardRef(
             tabIndex: 0,
         };
 
+        const imageSectionContent = (
+            <>
+                {artistImageDisplay.showStackedCovers && artistImageDisplay.albumIds ? (
+                    <div className={styles.image} style={{ isolation: 'isolate' }}>
+                        <StackedCovers
+                            albumIds={artistImageDisplay.albumIds}
+                            fitment={artistImageDisplay.fitment}
+                            maxStackSize={artistImageDisplay.maxStackSize}
+                            overfitSize={artistImageDisplay.overfitSize}
+                            spunRotation={artistImageDisplay.spunRotation}
+                            staggerHeight={artistImageDisplay.staggerHeight}
+                            staggerWidth={artistImageDisplay.staggerWidth}
+                            style={artistImageDisplay.stackStyle}
+                        />
+                    </div>
+                ) : (
+                    <ItemImage
+                        blurHash={item.blurHash}
+                        className={styles.image}
+                        containerClassName={styles.image}
+                        dominantColor={item.dominantColor}
+                        enableDebounce={false}
+                        enableViewport={false}
+                        explicitStatus={item.explicitStatus ?? null}
+                        fetchPriority="high"
+                        id={item.imageId}
+                        itemType={item.type as LibraryItem}
+                        src={imageUrl || ''}
+                        thumbHash={item.thumbHash}
+                        type="header"
+                    />
+                )}
+                {imageOverlay && (
+                    <div
+                        className={styles.imageOverlay}
+                        onClick={(e) => e.stopPropagation()}
+                        onKeyDown={(e) => e.stopPropagation()}
+                        role="presentation"
+                    >
+                        {imageOverlay}
+                    </div>
+                )}
+            </>
+        );
+
         return (
             <div
                 className={clsx(
@@ -201,87 +244,11 @@ export const LibraryHeader = forwardRef(
                         onFileSelected={(file) => void onImageFileDrop(file)}
                         {...imageSectionSharedProps}
                     >
-                        {artistImageDisplay.showStackedCovers && artistImageDisplay.albumIds ? (
-                            <StackedCovers
-                                albumIds={artistImageDisplay.albumIds}
-                                className={styles.image}
-                                fitment={artistImageDisplay.fitment}
-                                maxStackSize={artistImageDisplay.maxStackSize}
-                                overfitSize={artistImageDisplay.overfitSize}
-                                spunRotation={artistImageDisplay.spunRotation}
-                                staggerHeight={artistImageDisplay.staggerHeight}
-                                staggerWidth={artistImageDisplay.staggerWidth}
-                                style={artistImageDisplay.stackStyle}
-                            />
-                        ) : (
-                            !isImageError && (
-                                <ItemImage
-                                    className={styles.image}
-                                    containerClassName={styles.image}
-                                    enableDebounce={false}
-                                    enableViewport={false}
-                                    explicitStatus={item.explicitStatus ?? null}
-                                    fetchPriority="high"
-                                    id={item.imageId}
-                                    itemType={item.type as LibraryItem}
-                                    onError={onImageError}
-                                    src={imageUrl || ''}
-                                    type="header"
-                                />
-                            )
-                        )}
-                        {imageOverlay && (
-                            <div
-                                className={styles.imageOverlay}
-                                onClick={(e) => e.stopPropagation()}
-                                onKeyDown={(e) => e.stopPropagation()}
-                                role="presentation"
-                            >
-                                {imageOverlay}
-                            </div>
-                        )}
+                        {imageSectionContent}
                     </DragDropZone>
                 ) : (
                     <div className={styles.imageSection} {...imageSectionSharedProps}>
-                        {artistImageDisplay.showStackedCovers && artistImageDisplay.albumIds ? (
-                            <StackedCovers
-                                albumIds={artistImageDisplay.albumIds}
-                                className={styles.image}
-                                fitment={artistImageDisplay.fitment}
-                                maxStackSize={artistImageDisplay.maxStackSize}
-                                overfitSize={artistImageDisplay.overfitSize}
-                                spunRotation={artistImageDisplay.spunRotation}
-                                staggerHeight={artistImageDisplay.staggerHeight}
-                                staggerWidth={artistImageDisplay.staggerWidth}
-                                style={artistImageDisplay.stackStyle}
-                            />
-                        ) : (
-                            !isImageError && (
-                                <ItemImage
-                                    className={styles.image}
-                                    containerClassName={styles.image}
-                                    enableDebounce={false}
-                                    enableViewport={false}
-                                    explicitStatus={item.explicitStatus ?? null}
-                                    fetchPriority="high"
-                                    id={item.imageId}
-                                    itemType={item.type as LibraryItem}
-                                    onError={onImageError}
-                                    src={imageUrl || ''}
-                                    type="header"
-                                />
-                            )
-                        )}
-                        {imageOverlay && (
-                            <div
-                                className={styles.imageOverlay}
-                                onClick={(e) => e.stopPropagation()}
-                                onKeyDown={(e) => e.stopPropagation()}
-                                role="presentation"
-                            >
-                                {imageOverlay}
-                            </div>
-                        )}
+                        {imageSectionContent}
                     </div>
                 )}
                 {title && (
@@ -459,21 +426,19 @@ export const LibraryHeaderMenu = ({
                     <PlayLastTextButton {...handlePlayLast.handlers} {...handlePlayLast.props} />
                 )}
                 {onAlbumRadio && (
-                    <Button
+                    <ActionIcon
                         disabled={isPlayerFetching}
-                        leftSection={
-                            isPlayerFetching ? (
-                                <Spinner color="white" />
-                            ) : (
-                                <Icon icon="radio" size="lg" />
-                            )
-                        }
                         onClick={onAlbumRadio}
-                        size="md"
+                        size="lg"
+                        tooltip={{ label: t('player.albumRadio') }}
                         variant="transparent"
                     >
-                        {t('player.albumRadio')}
-                    </Button>
+                        {isPlayerFetching ? (
+                            <Spinner color="white" size="lg" />
+                        ) : (
+                            <Icon icon="radio" size="lg" />
+                        )}
+                    </ActionIcon>
                 )}
                 {onArtistRadio && (
                     <Button

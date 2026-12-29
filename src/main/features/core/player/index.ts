@@ -10,7 +10,6 @@ import log from '../../../logger';
 import { store } from '../settings';
 
 import { isMacOS, isWindows } from '/@/main/env';
-import { MPV_VOLUME_MAX_CEILING } from '/@/shared/constants/volume';
 import { PlayerData } from '/@/shared/types/domain-types';
 
 declare module 'node-mpv';
@@ -24,8 +23,32 @@ declare module 'node-mpv';
 // }
 
 let mpvInstance: MpvAPI | null = null;
+// Set while a create is in flight. `mpvInstance` is null across that await, so callers that
+// only check it would otherwise conclude mpv is absent and spawn a throwaway instance
+// alongside the one being started.
+let mpvCreatePromise: null | Promise<MpvAPI> = null;
 let currentPlayerData: null | PlayerData = null;
+// Set when the current song fails to load (e.g. reload right after resume, before the network is
+// back). The renderer is told to stop, so its next play reloads the queue.
+let loadFailed = false;
+// Bumped per set-queue so a load aborted by a newer one is not mistaken for a failure.
+let setQueueGeneration = 0;
 const socketPath = isWindows() ? `\\\\.\\pipe\\mpvserver-${pid}` : `/tmp/node-mpv-${pid}.sock`;
+
+// While quitting/restarting mpv, playlist-pos goes to -1 and node-mpv emits stopped/paused/
+// resumed. Those look identical to a real track end and must not reach the renderer — otherwise
+// handleTrackEnded runs mediaAutoNext while status is STOPPED and flips the UI back to Playing
+// on the next queue item (e.g. MPV reload after mediaStop).
+let suppressRendererPlaybackEvents = false;
+// Bumped on quit so late events from a dying instance are ignored after a new one starts.
+let playbackEventGeneration = 0;
+
+const sendRendererPlaybackEvent = (channel: string, ...args: unknown[]) => {
+    if (suppressRendererPlaybackEvents) {
+        return;
+    }
+    getMainWindow()?.webContents.send(channel, ...args);
+};
 
 const NodeMpvErrorCode = {
     0: 'Unable to load file or stream',
@@ -168,6 +191,16 @@ const createMpv = async (data: {
     }
 
     let previousPlaylistPos: number | undefined;
+    const eventGeneration = playbackEventGeneration;
+
+    suppressRendererPlaybackEvents = false;
+
+    const sendIfCurrent = (channel: string, ...args: unknown[]) => {
+        if (eventGeneration !== playbackEventGeneration) {
+            return;
+        }
+        sendRendererPlaybackEvent(channel, ...args);
+    };
 
     mpv.on('status', (status) => {
         if (status.property === 'playlist-pos') {
@@ -175,8 +208,9 @@ const createMpv = async (data: {
 
             // mpv uses playlist-pos = -1 when nothing is playing (ended, cleared, load failure, etc).
             if (currentPos === -1) {
-                if (previousPlaylistPos === 0) {
-                    getMainWindow()?.webContents.send('renderer-player-track-ended');
+                // A failed load also ends here; that is not a track end, so do not advance the queue.
+                if (previousPlaylistPos === 0 && !loadFailed) {
+                    sendIfCurrent('renderer-player-track-ended');
                 }
                 mpv?.pause();
                 previousPlaylistPos = currentPos;
@@ -186,7 +220,7 @@ const createMpv = async (data: {
             // In our 2-item queue model, playlist-pos should normally be 0.
             // When mpv auto-advances to the next track it becomes > 0 (typically 1).
             if (typeof currentPos === 'number' && currentPos > 0) {
-                getMainWindow()?.webContents.send('renderer-player-auto-next');
+                sendIfCurrent('renderer-player-auto-next');
             }
 
             previousPlaylistPos = currentPos;
@@ -195,21 +229,24 @@ const createMpv = async (data: {
 
     // Automatically updates the play button when the player is playing
     mpv.on('resumed', () => {
-        getMainWindow()?.webContents.send('renderer-player-play');
+        sendIfCurrent('renderer-player-play');
     });
 
     // Automatically updates the play button when the player is stopped
     mpv.on('stopped', () => {
-        getMainWindow()?.webContents.send('renderer-player-stop');
+        sendIfCurrent('renderer-player-stop');
     });
 
     // Automatically updates the play button when the player is paused
     mpv.on('paused', () => {
-        getMainWindow()?.webContents.send('renderer-player-pause');
+        sendIfCurrent('renderer-player-pause');
     });
 
     // Event output every interval set by time_update, used to update the current time
     mpv.on('timeposition', (time: number) => {
+        if (eventGeneration !== playbackEventGeneration) {
+            return;
+        }
         getMainWindow()?.webContents.send('renderer-player-current-time', time);
     });
 
@@ -236,6 +273,8 @@ const killMpvProcess = (mpv: MpvAPI) => {
 const quit = async (instance?: MpvAPI | null) => {
     const mpv = instance || getMpvInstance();
     if (mpv) {
+        suppressRendererPlaybackEvents = true;
+        playbackEventGeneration += 1;
         try {
             // mpv.quit() resolves only when mpv replies over IPC. If mpv's command queue
             // is wedged (e.g. blocked on a dead network stream after the system resumes
@@ -303,6 +342,8 @@ ipcMain.handle(
             });
 
             // Clean up previous mpv instance
+            suppressRendererPlaybackEvents = true;
+            playbackEventGeneration += 1;
             getMpvInstance()?.stop();
             getMpvInstance()
                 ?.quit()
@@ -311,7 +352,12 @@ ipcMain.handle(
                 });
             mpvInstance = null;
 
-            mpvInstance = await createMpv(data);
+            mpvCreatePromise = createMpv(data);
+            try {
+                mpvInstance = await mpvCreatePromise;
+            } finally {
+                mpvCreatePromise = null;
+            }
             mpvLog({ action: 'Restarted mpv', toast: 'success' });
             setAudioPlayerFallback(false);
         } catch (err: any | NodeMpvError) {
@@ -329,7 +375,12 @@ ipcMain.handle(
                 action: `Attempting to initialize mpv with parameters: ${JSON.stringify(data)}`,
                 level: 'debug',
             });
-            mpvInstance = await createMpv(data);
+            mpvCreatePromise = createMpv(data);
+            try {
+                mpvInstance = await mpvCreatePromise;
+            } finally {
+                mpvCreatePromise = null;
+            }
             setAudioPlayerFallback(false);
         } catch (err: any | NodeMpvError) {
             mpvLog({ action: 'Failed to initialize mpv, falling back to web player' }, err);
@@ -339,6 +390,9 @@ ipcMain.handle(
 );
 
 ipcMain.on('player-quit', async () => {
+    // stop() also drives playlist-pos to -1; suppress before that so reload does not look like a track end.
+    suppressRendererPlaybackEvents = true;
+    playbackEventGeneration += 1;
     try {
         await getMpvInstance()?.stop();
         await quit();
@@ -431,6 +485,9 @@ ipcMain.on('player-seek-to', async (_event, time: number) => {
 
 // Sets the queue in position 0 and 1 to the given data. Used when manually starting a song or using the next/prev buttons
 ipcMain.on('player-set-queue', async (_event, current?: string, next?: string, pause?: boolean) => {
+    const generation = ++setQueueGeneration;
+    loadFailed = false;
+
     if (!current && !next) {
         try {
             await getMpvInstance()?.clearPlaylist();
@@ -441,13 +498,20 @@ ipcMain.on('player-set-queue', async (_event, current?: string, next?: string, p
         }
     }
 
+    // Loading emits transient pause/resume and playlist-pos changes (a failed load looks like a
+    // track end). The renderer already knows the intended state, so suppress them while loading.
+    suppressRendererPlaybackEvents = true;
+
     try {
         if (current) {
             try {
                 await getMpvInstance()?.load(current, 'replace');
             } catch (error: any | NodeMpvError) {
-                mpvLog({ action: `Failed to load current song` }, error);
-                await getMpvInstance()?.play();
+                if (generation === setQueueGeneration) {
+                    mpvLog({ action: `Failed to load current song` }, error);
+                    loadFailed = true;
+                }
+                return;
             }
 
             if (next) {
@@ -463,6 +527,13 @@ ipcMain.on('player-set-queue', async (_event, current?: string, next?: string, p
         }
     } catch (err: any | NodeMpvError) {
         mpvLog({ action: `Failed to set play queue` }, err);
+    } finally {
+        if (generation === setQueueGeneration) {
+            suppressRendererPlaybackEvents = false;
+            if (loadFailed) {
+                sendRendererPlaybackEvent('renderer-player-stop');
+            }
+        }
     }
 });
 
@@ -504,12 +575,10 @@ ipcMain.on('player-auto-next', async (_event, url?: string) => {
     }
 });
 
-// Sets the volume to the given value. mpv clamps to its effective --volume-max,
-// so the upper bound here is just a sanity guard; mpv itself is the final
-// authority on how loud it will actually go.
+// Sets the volume to the given value (0-100)
 ipcMain.on('player-volume', async (_event, value: number) => {
     try {
-        if (value == null || Number.isNaN(value) || value < 0 || value > MPV_VOLUME_MAX_CEILING) {
+        if (!value || value < 0 || value > 100) {
             return;
         }
 
@@ -532,6 +601,10 @@ ipcMain.handle('player-get-time', async (): Promise<number | undefined> => {
     try {
         const mpv = getMpvInstance();
         if (!mpv) {
+            return undefined;
+        }
+        const isIdle = await mpv.getProperty('idle-active').catch(() => true);
+        if (isIdle) {
             return undefined;
         }
         return await mpv.getTimePosition();
@@ -634,6 +707,15 @@ ipcMain.handle(
     'player-get-audio-devices',
     async (): Promise<{ label: string; value: string }[]> => {
         try {
+            // Wait out an in-flight startup so the real instance is reused instead of racing it.
+            if (mpvCreatePromise) {
+                try {
+                    await mpvCreatePromise;
+                } catch {
+                    // Startup failed; fall through to the temporary-instance path below.
+                }
+            }
+
             const instance = getMpvInstance();
             let tempInstance: MpvAPI | null = null;
             let mpvToUse: MpvAPI | null = null;
@@ -729,11 +811,19 @@ const cleanupMpv = async (force = false) => {
 // (the connection silently dropped while the network adapter was suspended). Tell
 // the renderer to reload mpv so it reconnects with a fresh stream instead of staying
 // stuck on the old, now-dead connection until the app is manually restarted.
+// Electron on Linux emits 'resume' twice per wake (observed 1-6 ms apart).
+// Reloading twice spawns two mpv instances whose listeners both forward events, so every track
+// change triggers auto-next twice and skips a song (#2532).
+const RESUME_DEBOUNCE_MS = 2000;
+let lastResumeAt = 0;
 powerMonitor.on('resume', () => {
-    if (getMpvInstance()) {
-        mpvLog({ action: 'System resumed from sleep, reloading mpv' });
-        getMainWindow()?.webContents.send('renderer-mpv-reconnect');
+    const now = Date.now();
+    if (now - lastResumeAt < RESUME_DEBOUNCE_MS) {
+        return;
     }
+    lastResumeAt = now;
+    mpvLog({ action: 'System resumed from sleep, notifying renderer to reconnect mpv' });
+    getMainWindow()?.webContents.send('renderer-mpv-reconnect');
 });
 
 app.on('before-quit', async (event) => {

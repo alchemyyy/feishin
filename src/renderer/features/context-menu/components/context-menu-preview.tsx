@@ -8,9 +8,10 @@ import {
     StackedCovers,
 } from '/@/renderer/features/artists/components/stacked-covers';
 import { useArtistAlbumStack } from '/@/renderer/hooks/use-artist-album-stack';
-import { useGeneralSettings } from '/@/renderer/store';
+import { useGeneralSettings, useImagePlaceholderPriority } from '/@/renderer/store';
 import { Icon } from '/@/shared/components/icon/icon';
 import { Text } from '/@/shared/components/text/text';
+import { useImageHashUrl } from '/@/shared/hooks/use-image-hash-url';
 import { LibraryItem } from '/@/shared/types/domain-types';
 
 interface ContextMenuPreviewProps {
@@ -58,6 +59,20 @@ export const ContextMenuPreview = ({ items, itemType }: ContextMenuPreviewProps)
         serverId: (firstItem as { _serverId?: string })?._serverId,
         type: 'table',
     });
+    const item = firstItem as
+        | undefined
+        | {
+              blurHash?: null | string;
+              dominantColor?: null | string;
+              thumbHash?: null | string;
+          };
+    const imagePlaceholderPriority = useImagePlaceholderPriority();
+    const hashUrl = useImageHashUrl(
+        item?.thumbHash,
+        item?.blurHash,
+        item?.dominantColor,
+        imagePlaceholderPriority,
+    );
 
     // Determine if this is an artist type that might need album stack
     const isArtistType = itemType === LibraryItem.ALBUM_ARTIST || itemType === LibraryItem.ARTIST;
@@ -90,7 +105,9 @@ export const ContextMenuPreview = ({ items, itemType }: ContextMenuPreviewProps)
             <div className={styles.divider} />
             <div className={styles.preview}>
                 <div className={styles.content}>
-                    {artistImageDisplay.showStackedCovers && artistImageDisplay.albumIds ? (
+                    {!isMultiple &&
+                    artistImageDisplay.showStackedCovers &&
+                    artistImageDisplay.albumIds ? (
                         <div className={styles.imageContainer}>
                             <StackedCovers
                                 albumIds={artistImageDisplay.albumIds}
@@ -105,9 +122,22 @@ export const ContextMenuPreview = ({ items, itemType }: ContextMenuPreviewProps)
                             />
                             <div className={styles.imageOverlay} />
                         </div>
-                    ) : itemImage ? (
-                        <div className={styles.imageContainer}>
-                            <img alt={itemName} className={styles.image} src={imageUrl} />
+                    ) : itemImage || hashUrl ? (
+                        <div
+                            className={styles.imageContainer}
+                            style={
+                                hashUrl
+                                    ? {
+                                          backgroundImage: `url(${hashUrl})`,
+                                          backgroundPosition: 'center',
+                                          backgroundSize: 'cover',
+                                      }
+                                    : undefined
+                            }
+                        >
+                            {itemImage ? (
+                                <img alt={itemName} className={styles.image} src={imageUrl} />
+                            ) : null}
                             <div className={styles.imageOverlay} />
                         </div>
                     ) : (
